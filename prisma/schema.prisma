@@ -1,0 +1,101 @@
+generator client {
+  provider = "prisma-client"
+  output   = "../lib/generated/prisma"
+}
+
+datasource db {
+  provider = "mongodb"
+  url      = env("DATABASE_URL")
+}
+
+// ─── USER ───────────────────────────────────────────────
+// Every person who signs up gets a User document
+model User {
+  id        String   @id @default(auto()) @map("_id") @db.ObjectId
+  name      String
+  email     String   @unique
+  password  String // bcrypt hashed, never plain text
+  avatar    String? // profile picture URL, optional
+  status    String   @default("Hey, I'm using LetsChat!")
+  isOnline  Boolean  @default(false)
+  lastSeen  DateTime @default(now())
+  latitude  Float?
+  longitude Float?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  // Relations
+  sentMessages Message[] // all messages this user has sent
+  memberships  ConversationMember[] // all conversations this user is part of
+}
+
+// ─── CONVERSATION ───────────────────────────────────────
+// Handles BOTH one-on-one DMs and group chats
+// type = "direct" → exactly 2 members
+// type = "group"  → 2+ members, has a name and admin
+model Conversation {
+  id        String   @id @default(auto()) @map("_id") @db.ObjectId
+  type      String // "direct" or "group"
+  name      String? // only for groups (e.g. "College Friends")
+  avatar    String? // only for groups (group picture)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  // Denormalized last message for fast chat list loading
+  lastMessageText   String?
+  lastMessageSender String?  @db.ObjectId
+  lastMessageAt     DateTime?
+
+  // Relations
+  members  ConversationMember[] // who is in this conversation
+  messages Message[] // all messages in this conversation
+}
+
+// ─── CONVERSATION MEMBER ────────────────────────────────
+// Junction table: connects Users ↔ Conversations
+// Stores per-user state (role, when they last read, etc.)
+model ConversationMember {
+  id             String   @id @default(auto()) @map("_id") @db.ObjectId
+  role           String   @default("member") // "admin" or "member"
+  joinedAt       DateTime @default(now())
+  lastReadAt     DateTime @default(now()) // for unread count calculation
+
+  // Foreign keys
+  userId         String   @db.ObjectId
+  conversationId String   @db.ObjectId
+
+  // Relations
+  user         User         @relation(fields: [userId], references: [id])
+  conversation Conversation @relation(fields: [conversationId], references: [id])
+
+  // Compound unique: a user can only be in a conversation once
+  @@unique([userId, conversationId])
+}
+
+// ─── MESSAGE ────────────────────────────────────────────
+// Every message sent in any conversation
+model Message {
+  id        String   @id @default(auto()) @map("_id") @db.ObjectId
+  content   String // text content or file URL
+  type      String   @default("text") // "text" | "image" | "file" | "system"
+  createdAt DateTime @default(now())
+
+  // Who read this message (array of embedded objects)
+  readBy    ReadReceipt[]
+
+  // Foreign keys
+  senderId       String @db.ObjectId
+  conversationId String @db.ObjectId
+
+  // Relations
+  sender       User         @relation(fields: [senderId], references: [id])
+  conversation Conversation @relation(fields: [conversationId], references: [id])
+}
+
+// ─── READ RECEIPT (embedded in Message) ─────────────────
+// MongoDB composite type — stored INSIDE the Message document, not a separate collection
+// This is like: message.readBy = [{ userId: "...", readAt: Date }, ...]
+type ReadReceipt {
+  userId String   @db.ObjectId
+  readAt DateTime @default(now())
+}
